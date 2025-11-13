@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Juego de Francisco y Dustin</title>
+  <style>
+    :root{--bg:#0b1220;--panel:#0f1724;--accent:#51a7ff}
+    html,body{height:100%;margin:0;font-family:system-ui,Segoe UI,Roboto,Arial}
+    .page{min-height:100%;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#02040a 0%, #081223 100%);}
+    .game-wrap{background:var(--panel);padding:18px;border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,0.6);text-align:center;position:relative}
+    canvas{display:block;background:linear-gradient(180deg,#081827 0%, #05111b 100%);border-radius:8px;margin:auto}
+    .hud{color:#9fb8d9;font-size:14px;margin-top:8px;text-align:center}
+    button{margin-top:10px;padding:8px 18px;border:none;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;cursor:pointer;transition:transform .1s,opacity .2s}
+    button:hover{opacity:0.9;transform:scale(1.03)}
+    #scoreDisplay{position:absolute;top:10px;right:20px;color:#fff;font-size:18px;font-weight:bold;letter-spacing:1px;}
+    #speedBarWrap{position:absolute;top:36px;right:20px;width:120px;height:8px;background:#333;border-radius:4px;overflow:hidden;}
+    #speedBar{height:100%;width:0%;background:lime;transition:width 0.3s, background 0.3s;}
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="game-wrap">
+      <div id="scoreDisplay">SCORE: 0000</div>
+      <div id="speedBarWrap"><div id="speedBar"></div></div>
+      <canvas id="game" width="640" height="360"></canvas>
+      <button id="startBtn">▶ Iniciar Juego</button>
+      <div class="hud">
+        <div class="hint">Controles: Flechas o WASD — Evita los obstáculos</div>
+        <div id="status"></div>
+      </div>
+    </div>
+  </div>
+
+  <audio id="bgm" src="mono.mpeg" preload="auto" loop></audio>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    const startBtn = document.getElementById('startBtn');
+    const statusText = document.getElementById('status');
+    const scoreDisplay = document.getElementById('scoreDisplay');
+    const speedBar = document.getElementById('speedBar');
+    const bgm = document.getElementById('bgm');
+
+    // 🔹 Aumentamos el tamaño de Pepito a 80 px
+    const player = { x: W/4, y: H/2 - 40, size: 80, speed: 240, color: '#51a7ff' };
+    const keys = { ArrowUp:false, ArrowDown:false, ArrowLeft:false, ArrowRight:false, w:false,a:false,s:false,d:false };
+
+    let obstacles = [];
+    let spawnTimer = 0;
+    let gameOver = false;
+    let gameStarted = false;
+    let score = 0;
+    let difficulty = 1;
+    let lastLevel = 0;
+    let floatTime = 0;
+
+    const ding = new Audio();
+    ding.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+
+    const playerImg = new Image();
+    playerImg.src = 'pepito.png';
+    let playerLoaded = false;
+    playerImg.onload = () => { playerLoaded = true; console.log('pepito.png cargada correctamente'); };
+    playerImg.onerror = () => { playerLoaded = false; console.warn('⚠️ No se encontró pepito.png, se usará el cuadrado azul'); };
+
+    window.addEventListener('keydown', e=>{
+      const k=e.key.toLowerCase();
+      if(k in keys) keys[k]=true;
+      if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k)) e.preventDefault();
+    },{passive:false});
+    window.addEventListener('keyup', e=>{
+      const k=e.key.toLowerCase();
+      if(k in keys) keys[k]=false;
+    });
+
+    async function startGame(){
+      if(gameStarted) return;
+      gameStarted = true;
+      gameOver = false;
+      statusText.textContent = '';
+      obstacles = [];
+      player.x = W/4;
+      player.y = H/2 - player.size/2;
+      score = 0;
+      difficulty = 1;
+      lastLevel = 0;
+      updateScore();
+      updateSpeedBar();
+
+      try {
+        bgm.currentTime = 0;
+        bgm.volume = 0.7;
+        await bgm.play();
+      } catch(err) {
+        console.warn("⚠️ Chrome bloqueó la música, reintentando...");
+        setTimeout(()=>bgm.play().catch(console.warn),1000);
+      }
+
+      startBtn.style.display = 'none';
+      last = performance.now();
+      requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener('click', startGame);
+
+    let last = performance.now();
+    function loop(now){
+      const dt = Math.min((now - last) / 1000, 0.033);
+      if(!gameOver){
+        update(dt);
+        render(now);
+        last = now;
+        requestAnimationFrame(loop);
+      }
+    }
+
+    function update(dt){
+      let dx=0,dy=0;
+      if(keys.ArrowLeft||keys.a) dx-=1;
+      if(keys.ArrowRight||keys.d) dx+=1;
+      if(keys.ArrowUp||keys.w) dy-=1;
+      if(keys.ArrowDown||keys.s) dy+=1;
+      if(dx&&dy){const inv=1/Math.sqrt(2);dx*=inv;dy*=inv;}
+
+      player.x+=dx*player.speed*dt;
+      player.y+=dy*player.speed*dt;
+      player.x=Math.max(0,Math.min(W-player.size,player.x));
+      player.y=Math.max(0,Math.min(H-player.size,player.y));
+
+      score+=dt*60;
+      updateScore();
+
+      const newLevel=Math.floor(score/500);
+      if(newLevel>lastLevel){
+        lastLevel=newLevel;
+        difficulty=1+newLevel*0.2;
+        ding.play().catch(()=>{});
+        flashScore();
+        updateSpeedBar();
+      }
+
+      spawnTimer-=dt;
+      if(spawnTimer<=0){
+        spawnTimer=1.2/difficulty+Math.random()*0.6;
+        obstacles.push({
+          x:W+30,
+          y:Math.random()*(H-40),
+          w:30+Math.random()*40,
+          h:20+Math.random()*60,
+          speed:(200+Math.random()*100)*difficulty,
+          color:'#e94560'
+        });
+      }
+
+      for(let o of obstacles){o.x-=o.speed*dt;}
+      obstacles=obstacles.filter(o=>o.x+o.w>0);
+
+      for(let o of obstacles){
+        if(checkCollision(player,o)){
+          gameOver=true;
+          bgm.pause();
+          statusText.innerText=`💥 GAME OVER — SCORE: ${Math.floor(score)} — Presiona Iniciar para jugar de nuevo`;
+          startBtn.style.display='inline-block';
+          updateSpeedBar(0);
+          break;
+        }
+      }
+      floatTime += dt;
+    }
+
+    function render(now){
+      ctx.clearRect(0,0,W,H);
+
+      const floatOffset = Math.sin(floatTime * 4) * 4;
+      const tilt = Math.sin(floatTime * 6) * 0.12;
+
+      ctx.save();
+      ctx.translate(player.x + player.size/2, player.y + player.size/2 + floatOffset);
+      ctx.rotate(tilt);
+
+      if(playerLoaded){
+        ctx.drawImage(playerImg, -player.size/2, -player.size/2, player.size, player.size);
+      } else {
+        ctx.fillStyle = '#51a7ff';
+        ctx.fillRect(-player.size/2, -player.size/2, player.size, player.size);
+      }
+
+      ctx.restore();
+
+      for(let o of obstacles){
+        ctx.fillStyle=o.color;
+        ctx.fillRect(o.x,o.y,o.w,o.h);
+      }
+
+      ctx.strokeStyle='rgba(255,255,255,0.08)';
+      ctx.lineWidth=2;
+      ctx.strokeRect(1,1,W-2,H-2);
+    }
+
+    function checkCollision(a,b){
+      return a.x<b.x+b.w && a.x+a.size>b.x && a.y<b.y+b.h && a.y+a.size>b.y;
+    }
+
+    function updateScore(){
+      scoreDisplay.textContent=`SCORE: ${Math.floor(score).toString().padStart(4,'0')}`;
+    }
+
+    function flashScore(){
+      scoreDisplay.style.transition='color 0.1s';
+      scoreDisplay.style.color='#fff';
+      setTimeout(()=>scoreDisplay.style.color='#9fb8d9',150);
+    }
+
+    function updateSpeedBar(){
+      const percent=Math.min((difficulty-1)/2,1)*100;
+      speedBar.style.width=percent+'%';
+      if(difficulty<1.5) speedBar.style.background='lime';
+      else if(difficulty<2) speedBar.style.background='yellow';
+      else if(difficulty<2.5) speedBar.style.background='orange';
+      else speedBar.style.background='red';
+    }
+  </script>
+</body>
+</html>
